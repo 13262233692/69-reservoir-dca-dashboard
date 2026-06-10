@@ -1,6 +1,9 @@
-numpy>=1.24.0
+numpy>=1.25.0
 pandas>=2.0.0
 scipy>=1.10.0
 dash>=2.14.0
 plotly>=5.17.0
 Werkzeug>=2.3.0
+pymc>=6.0.0
+arviz>=1.1.0
+pytensor>=3.0.0

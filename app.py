@@ -25,6 +25,8 @@ from dca import (
     CurveFitter,
     EURCalculator,
     ProductionData,
+    BayesianDCAModel,
+    BayesianResult,
     generate_sample_data,
     load_production_csv,
 )
@@ -34,6 +36,9 @@ from dca.visualization import (
     build_cumulative_figure,
     build_model_comparison_figure,
     build_production_forecast_figure,
+    build_bayesian_forecast_figure,
+    build_bayesian_cumulative_figure,
+    build_bayesian_eur_distribution_figure,
 )
 
 
@@ -85,6 +90,7 @@ app.layout = html.Div(
         dcc.Store(id="stored-data"),
         dcc.Store(id="stored-fit"),
         dcc.Store(id="stored-eur"),
+        dcc.Store(id="stored-bayesian"),
 
         html.Div(
             [
@@ -204,6 +210,90 @@ app.layout = html.Div(
                                 ),
                                 html.Hr(className="panel-divider"),
 
+                                html.Div("🎲 贝叶斯概率预测 (MCMC)", className="panel-title"),
+                                html.Div(
+                                    [
+                                        html.Label("分析模式"),
+                                        dcc.RadioItems(
+                                            id="analysis-mode",
+                                            options=[
+                                                {"label": "  确定性最小二乘", "value": "deterministic"},
+                                                {"label": "  贝叶斯概率预测 (MCMC)", "value": "bayesian"},
+                                            ],
+                                            value="bayesian",
+                                            labelStyle={"display": "block", "margin": "5px 0"},
+                                            className="mode-radio",
+                                        ),
+                                    ],
+                                    className="form-group",
+                                ),
+                                html.Div(
+                                    [
+                                        html.Label("MCMC 采样数 (draws/链)"),
+                                        dcc.Dropdown(
+                                            id="mcmc-draws",
+                                            options=[
+                                                {"label": "快速 200 (预览)", "value": 200},
+                                                {"label": "标准 500", "value": 500},
+                                                {"label": "高质量 1000", "value": 1000},
+                                                {"label": "高精度 2000", "value": 2000},
+                                            ],
+                                            value=500,
+                                            clearable=False,
+                                        ),
+                                    ],
+                                    className="form-group",
+                                ),
+                                html.Div(
+                                    [
+                                        html.Label("预热步数 (tune)"),
+                                        dcc.Slider(
+                                            id="mcmc-tune",
+                                            min=100,
+                                            max=2000,
+                                            step=100,
+                                            value=500,
+                                            marks={100: "100", 500: "500", 1000: "1k", 2000: "2k"},
+                                        ),
+                                    ],
+                                    className="form-group",
+                                ),
+                                html.Div(
+                                    [
+                                        html.Label("MCMC 链数"),
+                                        dcc.Dropdown(
+                                            id="mcmc-chains",
+                                            options=[
+                                                {"label": "1 链", "value": 1},
+                                                {"label": "2 链 (推荐)", "value": 2},
+                                                {"label": "4 链", "value": 4},
+                                            ],
+                                            value=2,
+                                            clearable=False,
+                                        ),
+                                    ],
+                                    className="form-group",
+                                ),
+                                html.Div(
+                                    [
+                                        html.Label("目标接受率 (target_accept)"),
+                                        dcc.Slider(
+                                            id="mcmc-target-accept",
+                                            min=0.7,
+                                            max=0.99,
+                                            step=0.01,
+                                            value=0.9,
+                                            marks={0.7: "0.7", 0.8: "0.8", 0.9: "0.9", 0.95: "0.95", 0.99: "0.99"},
+                                        ),
+                                    ],
+                                    className="form-group",
+                                ),
+                                html.Div(
+                                    id="mcmc-status",
+                                    className="mcmc-status",
+                                ),
+                                html.Hr(className="panel-divider"),
+
                                 html.Div(
                                     id="data-summary",
                                     className="data-summary-panel",
@@ -222,72 +312,27 @@ app.layout = html.Div(
                             className="kpi-row",
                         ),
 
-                        html.Div(
-                            [
-                                html.Div("产量递减曲线与预测", className="chart-title"),
-                                dcc.Graph(
-                                    id="forecast-chart",
-                                    config={"displaylogo": False, "responsive": True},
-                                    className="main-chart",
+                        dcc.Tabs(
+                            id="view-tabs",
+                            value="bayesian",
+                            children=[
+                                dcc.Tab(
+                                    label="🎲 贝叶斯概率预测 (P10/P50/P90)",
+                                    value="bayesian",
+                                    className="custom-tab",
+                                    selected_className="custom-tab-selected",
+                                ),
+                                dcc.Tab(
+                                    label="📈 确定性最小二乘拟合",
+                                    value="deterministic",
+                                    className="custom-tab",
+                                    selected_className="custom-tab-selected",
                                 ),
                             ],
-                            className="chart-panel",
+                            className="custom-tabs",
                         ),
 
-                        html.Div(
-                            [
-                                html.Div(
-                                    [
-                                        html.Div("累积产量与 EUR", className="chart-title"),
-                                        dcc.Graph(
-                                            id="cumulative-chart",
-                                            config={"displaylogo": False, "responsive": True},
-                                        ),
-                                    ],
-                                    className="chart-panel chart-half",
-                                ),
-                                html.Div(
-                                    [
-                                        html.Div("模型拟合优度对比", className="chart-title"),
-                                        dcc.Graph(
-                                            id="comparison-chart",
-                                            config={"displaylogo": False, "responsive": True},
-                                        ),
-                                    ],
-                                    className="chart-panel chart-half",
-                                ),
-                            ],
-                            className="chart-row",
-                        ),
-
-                        html.Div(
-                            [
-                                html.Div("拟合参数详情", className="chart-title"),
-                                dash_table.DataTable(
-                                    id="params-table",
-                                    style_table={"overflowX": "auto"},
-                                    style_cell={
-                                        "textAlign": "center",
-                                        "padding": "10px",
-                                        "fontFamily": "Segoe UI, sans-serif",
-                                        "fontSize": "13px",
-                                    },
-                                    style_header={
-                                        "backgroundColor": "#F3F4F6",
-                                        "fontWeight": "600",
-                                        "color": "#1F2937",
-                                    },
-                                    style_data_conditional=[
-                                        {
-                                            "if": {"filter_query": "{最佳模型} = '✔'"},
-                                            "backgroundColor": "#ECFDF5",
-                                            "fontWeight": "600",
-                                        }
-                                    ],
-                                ),
-                            ],
-                            className="chart-panel",
-                        ),
+                        html.Div(id="tabs-content"),
                     ],
                     className="main-content",
                 ),
@@ -441,35 +486,98 @@ def update_fit(data, rate_type, economic_limit, forecast_years):
     return fit_serializable, eur_serializable
 
 
+def _serialize_bayes_result(bayes: BayesianResult) -> dict:
+    """将 BayesianResult 序列化到 JSON 可存储的 dict"""
+    return {
+        "success": bayes.success,
+        "method": bayes.method,
+        "message": bayes.message,
+        "model_type": bayes.model_type.value,
+        "eur_p10": float(bayes.eur_p10),
+        "eur_p50": float(bayes.eur_p50),
+        "eur_p90": float(bayes.eur_p90),
+        "t_forecast": bayes.t_forecast.tolist(),
+        "q_p10": bayes.q_p10.tolist(),
+        "q_p50": bayes.q_p50.tolist(),
+        "q_p90": bayes.q_p90.tolist(),
+        "posterior_samples": {
+            k: (v.tolist() if hasattr(v, "tolist") else list(v))
+            for k, v in bayes.posterior_samples.items()
+        },
+        "trace_summary": bayes.trace_summary,
+    }
+
+
+def _deserialize_bayes_result(data: dict) -> BayesianResult:
+    """从 dict 反序列化 BayesianResult"""
+    from dca.arps_models import ArpsModel
+    return BayesianResult(
+        model_type=ArpsModel(data.get("model_type", "hyperbolic")),
+        t_forecast=np.array(data.get("t_forecast", [0.0])),
+        q_p10=np.array(data.get("q_p10", [0.0])),
+        q_p50=np.array(data.get("q_p50", [0.0])),
+        q_p90=np.array(data.get("q_p90", [0.0])),
+        eur_p10=float(data.get("eur_p10", 0.0)),
+        eur_p50=float(data.get("eur_p50", 0.0)),
+        eur_p90=float(data.get("eur_p90", 0.0)),
+        posterior_samples={
+            k: (np.array(v) if isinstance(v, list) else v)
+            for k, v in data.get("posterior_samples", {}).items()
+        },
+        trace_summary=data.get("trace_summary", {}),
+        success=bool(data.get("success", False)),
+        method=data.get("method", "None"),
+        message=data.get("message", ""),
+    )
+
+
+def _run_bayesian(
+    prod: ProductionData,
+    rate_type: str,
+    economic_limit: float,
+    forecast_years: int,
+    draws: int,
+    tune: int,
+    chains: int,
+    target_accept: float,
+) -> BayesianResult:
+    t, q = prod.get_fit_data(rate_type)
+    model = BayesianDCAModel(
+        model_type=ArpsModel.HYPERBOLIC,
+        economic_limit=max(float(economic_limit), 0.1),
+        forecast_years=int(forecast_years),
+    )
+    return model.fit_predict(
+        t_data=t,
+        q_data=q,
+        draws=int(draws),
+        tune=int(tune),
+        chains=int(chains),
+        target_accept=float(target_accept),
+        random_seed=42,
+    )
+
+
 @app.callback(
-    [
-        Output("kpi-row", "children"),
-        Output("forecast-chart", "figure"),
-        Output("cumulative-chart", "figure"),
-        Output("comparison-chart", "figure"),
-        Output("params-table", "data"),
-        Output("params-table", "columns"),
-        Output("data-summary", "children"),
-    ],
+    Output("stored-bayesian", "data"),
     [
         Input("stored-data", "data"),
-        Input("stored-fit", "data"),
-        Input("stored-eur", "data"),
-        Input("model-selector", "value"),
         Input("rate-type", "value"),
+        Input("economic-limit", "value"),
+        Input("forecast-years", "value"),
+        Input("mcmc-draws", "value"),
+        Input("mcmc-tune", "value"),
+        Input("mcmc-chains", "value"),
+        Input("mcmc-target-accept", "value"),
+        Input("analysis-mode", "value"),
     ],
 )
-def update_charts(data, fit_data, eur_data, selected_models, rate_type):
-    if data is None or fit_data is None:
-        empty_fig = {"layout": {"template": "plotly_white", "xaxis": {"visible": False}, "yaxis": {"visible": False},
-                                "annotations": [{"text": "📊 请先上传 CSV 或加载示例数据",
-                                                  "xref": "paper", "yref": "paper",
-                                                  "showarrow": False, "font": {"size": 18, "color": "#9CA3AF"}}]}}
-        return [], empty_fig, empty_fig, empty_fig, [], [], html.Div("暂无数据", className="empty-summary")
-
-    from dca.curve_fitter import FitResult, MultiModelFitResult
-    from dca.eur_calculator import EURResult
-    from dca.arps_models import ArpsModel
+def update_bayesian(data, rate_type, economic_limit, forecast_years,
+                    draws, tune, chains, target_accept, analysis_mode):
+    if data is None or analysis_mode != "bayesian":
+        raise PreventUpdate
+    if not draws:
+        raise PreventUpdate
 
     prod = ProductionData(
         dates=pd.DatetimeIndex([]),
@@ -481,9 +589,45 @@ def update_charts(data, fit_data, eur_data, selected_models, rate_type):
         raw_df=pd.DataFrame(),
         mask_active=np.ones(len(data["days"]), dtype=bool),
     )
+    bayes = _run_bayesian(
+        prod, rate_type or "oil", economic_limit or 5.0, forecast_years or 30,
+        draws or 500, tune or 500, chains or 2, target_accept or 0.9,
+    )
+    return _serialize_bayes_result(bayes)
 
+
+@app.callback(
+    Output("mcmc-status", "children"),
+    Input("stored-bayesian", "data"),
+)
+def update_mcmc_status(bayes_data):
+    if bayes_data is None:
+        return html.Div("⏳ 等待采样...", className="mcmc-waiting")
+    bayes = _deserialize_bayes_result(bayes_data)
+    if not bayes.success:
+        return html.Div(f"❌ 采样失败: {bayes.message[:60]}", className="mcmc-fail")
+    n = len(bayes.posterior_samples.get("qi", []))
+    ts = bayes.trace_summary
+    rhat = max([
+        ts.get("rhat_qi", 1.0),
+        ts.get("rhat_Di", 1.0),
+        ts.get("rhat_b", 1.0),
+    ]) if ts else 1.0
+    status_color = "#10B981" if rhat < 1.05 else "#F59E0B"
+    return html.Div([
+        html.Div(f"✅ {bayes.method}", style={"fontWeight": "600", "color": status_color}),
+        html.Div(f"后验样本: {n}", className="mcmc-sub"),
+        html.Div(f"R-hat (收敛): {rhat:.3f}", className="mcmc-sub"),
+        html.Div(f"EUR P50 = {bayes.eur_p50/1000:.2f} Mbbl", className="mcmc-sub"),
+    ], className="mcmc-ok")
+
+
+def _reconstruct_fit_eur(fit_data: dict, eur_data: dict):
+    from dca.curve_fitter import FitResult, MultiModelFitResult
+    from dca.eur_calculator import EURResult
+    from dca.arps_models import ArpsModel
     multi_fit = MultiModelFitResult()
-    for mt_str, r in fit_data.items():
+    for mt_str, r in (fit_data or {}).items():
         mt = ArpsModel(mt_str)
         multi_fit.add_result(FitResult(
             model_type=mt,
@@ -496,73 +640,35 @@ def update_charts(data, fit_data, eur_data, selected_models, rate_type):
             success=r["success"],
             message=r["message"],
         ))
-
     eur_results = {}
-    if eur_data:
-        for mt_str, e in eur_data.items():
-            mt = ArpsModel(mt_str)
-            eur_results[mt] = EURResult(
-                eur=e["eur"],
-                economic_limit=e["economic_limit"],
-                abandonment_time=e["abandonment_time"],
-                actual_production_days=e["actual_production_days"],
-                forecast_days=e["forecast_days"],
-                t_forecast=np.array(e["t_forecast"]),
-                q_forecast=np.array(e["q_forecast"]),
-                cumulative_production=np.array(e["cumulative_production"]),
-                eur_historical=e["eur_historical"],
-                eur_forecast=e["eur_forecast"],
-                model_type=mt,
-            )
+    for mt_str, e in (eur_data or {}).items():
+        mt = ArpsModel(mt_str)
+        eur_results[mt] = EURResult(
+            eur=e["eur"],
+            economic_limit=e["economic_limit"],
+            abandonment_time=e["abandonment_time"],
+            actual_production_days=e["actual_production_days"],
+            forecast_days=e["forecast_days"],
+            t_forecast=np.array(e["t_forecast"]),
+            q_forecast=np.array(e["q_forecast"]),
+            cumulative_production=np.array(e["cumulative_production"]),
+            eur_historical=e["eur_historical"],
+            eur_forecast=e["eur_forecast"],
+            model_type=mt,
+        )
+    return multi_fit, eur_results
 
-    selected = [ArpsModel(v) for v in (selected_models or [])]
-    if not selected:
-        selected = list(multi_fit.results.keys())
 
-    best = multi_fit.best_model
-    best_eur = eur_results.get(best.model_type)
-
-    kpi_children = []
-    if best_eur:
-        kpi_children = [
-            _make_kpi_card(
-                "最佳模型 (Best Model)",
-                MODEL_NAMES_CN[best.model_type],
-                MODEL_COLORS[best.model_type],
-                sub=f"R² = {best.r_squared:.4f}",
-            ),
-            _make_kpi_card(
-                "最终可采储量 EUR",
-                f"{best_eur.eur / 1000:.2f}k bbl",
-                "#0EA5E9",
-                sub=f"≈ {best_eur.eur:,.0f} 桶",
-            ),
-            _make_kpi_card(
-                "历史累积产量",
-                f"{best_eur.eur_historical / 1000:.2f}k bbl",
-                "#6366F1",
-                sub=f"占比 {best_eur.eur_historical / best_eur.eur * 100:.1f}%",
-            ),
-            _make_kpi_card(
-                "剩余可采储量",
-                f"{best_eur.eur_forecast / 1000:.2f}k bbl",
-                "#F59E0B",
-                sub=f"预测 {best_eur.forecast_days} 天 ({best_eur.forecast_days / 365:.1f} 年)",
-            ),
-            _make_kpi_card(
-                "初始产量 qi",
-                f"{best.params[0]:,.1f} bbl/d",
-                "#EC4899",
-                sub=f"递减率 Di = {best.params[1]:.6f} /天",
-            ),
-        ]
-
-    forecast_fig = build_production_forecast_figure(prod, multi_fit, eur_results, selected, rate_type=rate_type)
-    cumulative_fig = build_cumulative_figure(prod, eur_results, selected)
+def _build_deterministic_tabs_content(prod, multi_fit, eur_results, selected_models, rate_type):
+    forecast_fig = build_production_forecast_figure(
+        prod, multi_fit, eur_results, selected_models, rate_type=rate_type
+    )
+    cumulative_fig = build_cumulative_figure(prod, eur_results, selected_models)
     comparison_fig = build_model_comparison_figure(multi_fit)
 
-    table_rows = []
+    best = multi_fit.best_model
     best_mt = best.model_type
+    table_rows = []
     for mt, r in multi_fit.results.items():
         row = {
             "模型": MODEL_NAMES_CN[mt],
@@ -589,50 +695,285 @@ def update_charts(data, fit_data, eur_data, selected_models, rate_type):
             row["经济寿命 (年)"] = "—"
         row["状态"] = "✅ 成功" if r.success else f"❌ {r.message[:20]}"
         table_rows.append(row)
-
     columns = [{"name": col, "id": col} for col in table_rows[0].keys()] if table_rows else []
 
-    summary = data["summary"]
-    summary_html = html.Div(
-        [
-            html.Div(f"🏭 {summary['well_name']}", className="summary-name"),
-            html.Div(
-                [
-                    html.Div(
-                        [
-                            html.Div("生产天数", className="summary-label"),
-                            html.Div(f"{summary['total_days']} 天", className="summary-value"),
-                        ],
-                        className="summary-item",
-                    ),
-                    html.Div(
-                        [
-                            html.Div("数据点数", className="summary-label"),
-                            html.Div(f"{summary['num_records']}", className="summary-value"),
-                        ],
-                        className="summary-item",
-                    ),
-                    html.Div(
-                        [
-                            html.Div("最高日产", className="summary-label"),
-                            html.Div(f"{summary['max_oil_rate']:.1f} bbl", className="summary-value"),
-                        ],
-                        className="summary-item",
-                    ),
-                    html.Div(
-                        [
-                            html.Div("日期范围", className="summary-label"),
-                            html.Div(summary["date_range"], className="summary-value"),
-                        ],
-                        className="summary-item",
-                    ),
-                ],
-                className="summary-grid",
-            ),
+    return [
+        html.Div(
+            [
+                html.Div("产量递减曲线与预测", className="chart-title"),
+                dcc.Graph(figure=forecast_fig, config={"displaylogo": False, "responsive": True}, className="main-chart"),
+            ],
+            className="chart-panel",
+        ),
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.Div("累积产量与 EUR", className="chart-title"),
+                        dcc.Graph(figure=cumulative_fig, config={"displaylogo": False, "responsive": True}),
+                    ],
+                    className="chart-panel chart-half",
+                ),
+                html.Div(
+                    [
+                        html.Div("模型拟合优度对比", className="chart-title"),
+                        dcc.Graph(figure=comparison_fig, config={"displaylogo": False, "responsive": True}),
+                    ],
+                    className="chart-panel chart-half",
+                ),
+            ],
+            className="chart-row",
+        ),
+        html.Div(
+            [
+                html.Div("拟合参数详情", className="chart-title"),
+                dash_table.DataTable(
+                    data=table_rows,
+                    columns=columns,
+                    style_table={"overflowX": "auto"},
+                    style_cell={
+                        "textAlign": "center",
+                        "padding": "10px",
+                        "fontFamily": "Segoe UI, sans-serif",
+                        "fontSize": "13px",
+                    },
+                    style_header={
+                        "backgroundColor": "#F3F4F6",
+                        "fontWeight": "600",
+                        "color": "#1F2937",
+                    },
+                    style_data_conditional=[
+                        {
+                            "if": {"filter_query": "{最佳模型} = '✔'"},
+                            "backgroundColor": "#ECFDF5",
+                            "fontWeight": "600",
+                        }
+                    ],
+                ),
+            ],
+            className="chart-panel",
+        ),
+    ]
+
+
+def _build_bayesian_tabs_content(prod, bayes, economic_limit, rate_type, multi_fit, eur_results):
+    forecast_fig = build_bayesian_forecast_figure(
+        prod, bayes, economic_limit, rate_type=rate_type,
+        show_deterministic=True, multi_fit=multi_fit, eur_results=eur_results,
+    )
+    cumulative_fig = build_bayesian_cumulative_figure(prod, bayes)
+    dist_fig = build_bayesian_eur_distribution_figure(bayes)
+
+    if bayes.success and "qi" in bayes.posterior_samples:
+        qi_s = bayes.posterior_samples["qi"]
+        Di_s = bayes.posterior_samples["Di"]
+        b_s = bayes.posterior_samples["b"]
+        table_rows = [
+            {"参数": "初始产量 qi", "P10": f"{np.percentile(qi_s, 10):,.1f}",
+             "P50": f"{np.percentile(qi_s, 50):,.1f}",
+             "P90": f"{np.percentile(qi_s, 90):,.1f}", "单位": "bbl/day"},
+            {"参数": "初始递减率 Di", "P10": f"{np.percentile(Di_s, 10):.6f}",
+             "P50": f"{np.percentile(Di_s, 50):.6f}",
+             "P90": f"{np.percentile(Di_s, 90):.6f}", "单位": "1/day"},
+            {"参数": "递减指数 b", "P10": f"{np.percentile(b_s, 10):.4f}",
+             "P50": f"{np.percentile(b_s, 50):.4f}",
+             "P90": f"{np.percentile(b_s, 90):.4f}", "单位": "—"},
+            {"参数": "可采储量 EUR", "P10": f"{bayes.eur_p10/1000:.2f}",
+             "P50": f"{bayes.eur_p50/1000:.2f}",
+             "P90": f"{bayes.eur_p90/1000:.2f}", "单位": "Mbbl"},
         ]
+        columns = [{"name": c, "id": c} for c in ["参数", "P10 (乐观)", "P50 (中值)", "P90 (悲观)", "单位"]]
+        for r in table_rows:
+            r["P10 (乐观)"] = r.pop("P10")
+            r["P50 (中值)"] = r.pop("P50")
+            r["P90 (悲观)"] = r.pop("P90")
+    else:
+        table_rows = []
+        columns = []
+
+    return [
+        html.Div(
+            [
+                html.Div("贝叶斯概率预测 · P10/P50/P90 置信带宽", className="chart-title"),
+                dcc.Graph(figure=forecast_fig, config={"displaylogo": False, "responsive": True}, className="main-chart"),
+            ],
+            className="chart-panel",
+        ),
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.Div("累积产量概率分布 (P10~P90)", className="chart-title"),
+                        dcc.Graph(figure=cumulative_fig, config={"displaylogo": False, "responsive": True}),
+                    ],
+                    className="chart-panel chart-half",
+                ),
+                html.Div(
+                    [
+                        html.Div("EUR 后验分布直方图", className="chart-title"),
+                        dcc.Graph(figure=dist_fig, config={"displaylogo": False, "responsive": True}),
+                    ],
+                    className="chart-panel chart-half",
+                ),
+            ],
+            className="chart-row",
+        ),
+        html.Div(
+            [
+                html.Div("参数与 EUR 后验分位数", className="chart-title"),
+                dash_table.DataTable(
+                    data=table_rows,
+                    columns=columns,
+                    style_table={"overflowX": "auto"},
+                    style_cell={
+                        "textAlign": "center",
+                        "padding": "10px",
+                        "fontFamily": "Segoe UI, sans-serif",
+                        "fontSize": "13px",
+                    },
+                    style_header={
+                        "backgroundColor": "#F3F4F6",
+                        "fontWeight": "600",
+                        "color": "#1F2937",
+                    },
+                ),
+            ],
+            className="chart-panel",
+        ),
+    ]
+
+
+@app.callback(
+    [
+        Output("tabs-content", "children"),
+        Output("kpi-row", "children"),
+        Output("data-summary", "children"),
+        Output("view-tabs", "value"),
+    ],
+    [
+        Input("view-tabs", "value"),
+        Input("stored-data", "data"),
+        Input("stored-fit", "data"),
+        Input("stored-eur", "data"),
+        Input("stored-bayesian", "data"),
+        Input("model-selector", "value"),
+        Input("rate-type", "value"),
+        Input("economic-limit", "value"),
+        Input("analysis-mode", "value"),
+    ],
+)
+def render_view(tab_value, data, fit_data, eur_data, bayes_data,
+                selected_models, rate_type, economic_limit, analysis_mode):
+    if data is None:
+        empty_fig = {"layout": {"template": "plotly_white", "xaxis": {"visible": False}, "yaxis": {"visible": False},
+                                "annotations": [{"text": "请先上传 CSV 或加载示例数据",
+                                                  "xref": "paper", "yref": "paper",
+                                                  "showarrow": False, "font": {"size": 18, "color": "#9CA3AF"}}]}}
+        empty_content = [html.Div([dcc.Graph(figure=empty_fig)], className="chart-panel")]
+        active_tab = tab_value or analysis_mode or "bayesian"
+        return empty_content, [], html.Div("暂无数据", className="empty-summary"), active_tab
+
+    prod = ProductionData(
+        dates=pd.DatetimeIndex([]),
+        days=np.array(data["days"]),
+        oil_rate=np.array(data["oil_rate"]),
+        water_rate=np.array(data["water_rate"]),
+        liquid_rate=np.array(data["liquid_rate"]),
+        well_name=data["well_name"],
+        raw_df=pd.DataFrame(),
+        mask_active=np.ones(len(data["days"]), dtype=bool),
     )
 
-    return kpi_children, forecast_fig, cumulative_fig, comparison_fig, table_rows, columns, summary_html
+    multi_fit, eur_results = _reconstruct_fit_eur(fit_data or {}, eur_data or {})
+
+    active_tab = tab_value or analysis_mode or "bayesian"
+
+    if active_tab == "bayesian" and bayes_data is not None:
+        bayes = _deserialize_bayes_result(bayes_data)
+        content = _build_bayesian_tabs_content(
+            prod, bayes, float(economic_limit or 5.0), rate_type or "oil",
+            multi_fit, eur_results,
+        )
+        kpi_children = _build_kpis_bayesian(bayes)
+    else:
+        selected = [ArpsModel(v) for v in (selected_models or [])]
+        if not selected:
+            selected = list(multi_fit.results.keys())
+        content = _build_deterministic_tabs_content(
+            prod, multi_fit, eur_results, selected, rate_type or "oil"
+        )
+        kpi_children = _build_kpis_deterministic(multi_fit, eur_results)
+
+    summary_html = _build_summary_html(data)
+
+    final_tab = tab_value or analysis_mode or "bayesian"
+
+    return content, kpi_children, summary_html, final_tab
+
+
+def _build_kpis_deterministic(multi_fit, eur_results):
+    best = multi_fit.best_model
+    best_eur = eur_results.get(best.model_type)
+    if not best_eur:
+        return []
+    return [
+        _make_kpi_card("最佳模型", MODEL_NAMES_CN[best.model_type],
+                       MODEL_COLORS[best.model_type], sub=f"R² = {best.r_squared:.4f}"),
+        _make_kpi_card("EUR (最终可采储量)", f"{best_eur.eur / 1000:.2f} Mbbl",
+                       "#0EA5E9", sub=f"≈ {best_eur.eur:,.0f} 桶"),
+        _make_kpi_card("历史累积产量", f"{best_eur.eur_historical / 1000:.2f} Mbbl",
+                       "#6366F1", sub=f"占比 {best_eur.eur_historical / best_eur.eur * 100:.1f}%"),
+        _make_kpi_card("剩余可采储量", f"{best_eur.eur_forecast / 1000:.2f} Mbbl",
+                       "#F59E0B", sub=f"预测 {best_eur.forecast_days / 365:.1f} 年"),
+        _make_kpi_card("初始产量 qi", f"{best.params[0]:,.1f} bbl/d",
+                       "#EC4899", sub=f"Di = {best.params[1]:.6f} /天"),
+    ]
+
+
+def _build_kpis_bayesian(bayes: BayesianResult):
+    if not bayes.success:
+        return [_make_kpi_card("状态", "采样失败", "#EF4444", sub=bayes.message[:40])]
+    uncertainty_pct = (bayes.eur_p10 - bayes.eur_p90) / bayes.eur_p50 * 100 if bayes.eur_p50 > 0 else 0
+    return [
+        _make_kpi_card("采样方法", bayes.method, "#2563EB",
+                       sub=f"n={len(bayes.posterior_samples.get('qi', []))}"),
+        _make_kpi_card("EUR P50 (中值)", f"{bayes.eur_p50 / 1000:.2f} Mbbl",
+                       "#0EA5E9", sub=f"≈ {bayes.eur_p50:,.0f} 桶"),
+        _make_kpi_card("EUR P10 (乐观)", f"{bayes.eur_p10 / 1000:.2f} Mbbl",
+                       "#10B981", sub="90% 概率低于此值"),
+        _make_kpi_card("EUR P90 (悲观)", f"{bayes.eur_p90 / 1000:.2f} Mbbl",
+                       "#EF4444", sub="10% 概率低于此值"),
+        _make_kpi_card("不确定性", f"{uncertainty_pct:.1f}%",
+                       "#F59E0B", sub="P10−P90 / P50"),
+    ]
+
+
+def _build_summary_html(data):
+    s = data.get("summary", {})
+    extras = ""
+    if s.get("shut_in_periods", 0) > 0:
+        extras = f" · 关井 {s['shut_in_periods']} 次/{int(s.get('shut_in_days', 0))} 天"
+    return html.Div([
+        html.Div(f"🏭 {s.get('well_name', '')}{extras}", className="summary-name"),
+        html.Div([
+            html.Div([
+                html.Div("生产天数", className="summary-label"),
+                html.Div(f"{s.get('total_days', 0)} 天", className="summary-value"),
+            ], className="summary-item"),
+            html.Div([
+                html.Div("有效数据点", className="summary-label"),
+                html.Div(f"{s.get('active_data_points', s.get('num_records', 0))}", className="summary-value"),
+            ], className="summary-item"),
+            html.Div([
+                html.Div("最高日产", className="summary-label"),
+                html.Div(f"{s.get('max_oil_rate', 0):.1f} bbl", className="summary-value"),
+            ], className="summary-item"),
+            html.Div([
+                html.Div("日期范围", className="summary-label"),
+                html.Div(str(s.get("date_range", "")), className="summary-value"),
+            ], className="summary-item"),
+        ], className="summary-grid"),
+    ])
 
 
 app.index_string = """
@@ -896,6 +1237,52 @@ app.index_string = """
             color: #9CA3AF;
             font-size: 13px;
         }
+        .custom-tabs {
+            margin-bottom: 16px;
+            border-bottom: 1px solid #E5E7EB;
+        }
+        .custom-tab {
+            background: white !important;
+            color: #6B7280 !important;
+            border: 1px solid #E5E7EB !important;
+            border-bottom: none !important;
+            padding: 10px 18px !important;
+            font-weight: 500 !important;
+            font-size: 13px !important;
+            border-radius: 8px 8px 0 0;
+        }
+        .custom-tab-selected {
+            background: white !important;
+            color: #2563EB !important;
+            border: 1px solid #2563EB !important;
+            border-bottom: none !important;
+            font-weight: 700 !important;
+            box-shadow: 0 -2px 0 #2563EB inset;
+        }
+        .mode-radio {
+            background: #F9FAFB;
+            padding: 10px;
+            border-radius: 6px;
+            border: 1px solid #E5E7EB;
+            font-size: 13px;
+        }
+        .mode-radio input {
+            accent-color: #2563EB;
+            margin-right: 6px;
+        }
+        .mcmc-status {
+            margin-top: 10px;
+            padding: 10px 12px;
+            border-radius: 6px;
+            background: #F9FAFB;
+            border: 1px solid #E5E7EB;
+            font-size: 12px;
+            line-height: 1.6;
+        }
+        .mcmc-waiting { color: #F59E0B; font-weight: 600; }
+        .mcmc-ok { border-color: #10B981; background: #ECFDF5; }
+        .mcmc-fail { border-color: #EF4444; background: #FEF2F2; color: #991B1B; }
+        .mcmc-sub { color: #4B5563; font-size: 11px; margin-top: 2px; }
         @media (max-width: 1100px) {
             .chart-row { grid-template-columns: 1fr; }
             .app-body { flex-direction: column; }

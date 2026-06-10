@@ -10,6 +10,7 @@ from .arps_models import (
 from .curve_fitter import CurveFitter
 from .eur_calculator import EURCalculator
 from .data_loader import ProductionData, ShutInInterval, load_production_csv, generate_sample_data
+from .bayesian_model import BayesianDCAModel, BayesianResult
 
 __all__ = [
     'exponential_decline',
@@ -22,4 +23,6 @@ __all__ = [
     'ShutInInterval',
     'load_production_csv',
     'generate_sample_data',
+    'BayesianDCAModel',
+    'BayesianResult',
 ]
