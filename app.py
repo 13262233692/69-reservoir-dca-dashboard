@@ -318,15 +318,14 @@ def _parse_contents(contents, filename, smooth_window):
 
 
 def _run_analysis(prod: ProductionData, rate_type: str, economic_limit: float, forecast_years: int):
-    if rate_type == "water":
-        q = prod.water_rate
-    elif rate_type == "liquid":
-        q = prod.liquid_rate
-    else:
-        q = prod.oil_rate
+    t, q = prod.get_fit_data(rate_type)
 
-    fitter = CurveFitter()
-    multi_fit = fitter.fit_all(prod.days, q)
+    if len(t) < 5:
+        fitter = CurveFitter()
+        multi_fit = fitter.fit_all(prod.days, prod.oil_rate)
+    else:
+        fitter = CurveFitter()
+        multi_fit = fitter.fit_all(t, q)
 
     eur_calc = EURCalculator(
         economic_limit=float(economic_limit),
@@ -336,7 +335,7 @@ def _run_analysis(prod: ProductionData, rate_type: str, economic_limit: float, f
     for mt, fit in multi_fit.results.items():
         if fit.success:
             try:
-                eur_results[mt] = eur_calc.calculate(fit, prod.days, q)
+                eur_results[mt] = eur_calc.calculate(fit, t, q)
             except Exception:
                 pass
 
@@ -406,6 +405,7 @@ def update_fit(data, rate_type, economic_limit, forecast_years):
         liquid_rate=np.array(data["liquid_rate"]),
         well_name=data["well_name"],
         raw_df=pd.DataFrame(),
+        mask_active=np.ones(len(data["days"]), dtype=bool),
     )
 
     multi_fit, eur_results = _run_analysis(
@@ -479,6 +479,7 @@ def update_charts(data, fit_data, eur_data, selected_models, rate_type):
         liquid_rate=np.array(data["liquid_rate"]),
         well_name=data["well_name"],
         raw_df=pd.DataFrame(),
+        mask_active=np.ones(len(data["days"]), dtype=bool),
     )
 
     multi_fit = MultiModelFitResult()
